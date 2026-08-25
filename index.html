@@ -73,6 +73,20 @@
     accent-color: #fff;
     height: 4px;
   }
+  select {
+    background: rgba(255,255,255,0.08);
+    color: #eee;
+    border: 1px solid rgba(255,255,255,0.18);
+    border-radius: 6px;
+    padding: 4px 6px;
+    font-size: 12px;
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  select option {
+    background: #1a1a1a;
+    color: #eee;
+  }
   .btnrow {
     display: flex;
     gap: 8px;
@@ -169,6 +183,32 @@
     <span class="val" id="speedVal">45</span>
   </div>
 
+  <div class="divider"></div>
+
+  <div class="modelabel">板の条件</div>
+  <div class="row">
+    <label for="shape">形状</label>
+    <select id="shape">
+      <option value="square">正方形</option>
+      <option value="rect">長方形</option>
+      <option value="circle">円形</option>
+    </select>
+  </div>
+  <div class="row">
+    <label for="material">材質</label>
+    <select id="material">
+      <option value="steel">金属 (スチール)</option>
+      <option value="glass">ガラス</option>
+      <option value="acrylic">アクリル</option>
+      <option value="wood">木材</option>
+    </select>
+  </div>
+  <div class="row">
+    <label for="thickness">厚み</label>
+    <input type="range" id="thickness" min="1" max="10" step="1" value="4">
+    <span class="val" id="thicknessVal">4</span>
+  </div>
+
   <div class="btnrow">
     <button id="randomize">ランダム</button>
     <button id="scatter">砂を撒く</button>
@@ -196,16 +236,32 @@
   const toggle = document.getElementById('toggle');
   const randomizeBtn = document.getElementById('randomize');
   const scatterBtn = document.getElementById('scatter');
+  const shapeSelect = document.getElementById('shape');
+  const materialSelect = document.getElementById('material');
+  const thicknessSlider = document.getElementById('thickness');
+  const thicknessVal = document.getElementById('thicknessVal');
+
+  // Material presets: affect grain color tint, damping (resistance to motion)
+  // and how briskly the plate responds to vibration.
+  const MATERIALS = {
+    steel:   { tint: [255, 255, 255], damping: 1.0, speedMul: 1.0  },
+    glass:   { tint: [214, 245, 255], damping: 0.8, speedMul: 1.2  },
+    acrylic: { tint: [225, 255, 240], damping: 1.05, speedMul: 0.95 },
+    wood:    { tint: [255, 228, 190], damping: 1.6, speedMul: 0.7  },
+  };
 
   let W, H, DPR;
-  let plateSize; // side length of square plate in px
-  let originX, originY; // top-left of plate on canvas
+  let plateW, plateH; // plate footprint in px (square/rect); diameter for circle
+  let originX, originY; // top-left of plate bounding box on canvas
 
   let m = parseInt(mSlider.value, 10);
   let n = parseInt(nSlider.value, 10);
   let particleCount = parseInt(particlesSlider.value, 10);
   let vibration = parseInt(vibrationSlider.value, 10);
   let speed = parseInt(speedSlider.value, 10);
+  let shape = shapeSelect.value;
+  let material = materialSelect.value;
+  let thickness = parseInt(thicknessSlider.value, 10);
 
   let particles = [];
 
@@ -219,31 +275,86 @@
     canvas.style.height = H + 'px';
     ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
 
-    plateSize = Math.min(W, H) * 0.86;
-    originX = (W - plateSize) / 2;
-    originY = (H - plateSize) / 2;
+    const base = Math.min(W, H) * 0.86;
+    if (shape === 'rect') {
+      plateW = base;
+      plateH = base * 0.62;
+    } else {
+      plateW = base;
+      plateH = base;
+    }
+    originX = (W - plateW) / 2;
+    originY = (H - plateH) / 2;
   }
 
   function createParticles(count) {
     particles = new Array(count);
-    for (let i = 0; i < count; i++) {
-      particles[i] = {
-        x: Math.random(),
-        y: Math.random(),
-      };
+    if (shape === 'circle') {
+      for (let i = 0; i < count; i++) {
+        const r = Math.sqrt(Math.random());
+        const theta = Math.random() * Math.PI * 2;
+        particles[i] = {
+          x: 0.5 + 0.5 * r * Math.cos(theta),
+          y: 0.5 + 0.5 * r * Math.sin(theta),
+        };
+      }
+    } else {
+      for (let i = 0; i < count; i++) {
+        particles[i] = { x: Math.random(), y: Math.random() };
+      }
     }
   }
 
-  // Chladni displacement function for a square plate, normalized coords in [0,1]
-  function chladni(x, y, m, n) {
+  // ---- Bessel function of the first kind (integer order), ascending series ----
+  function factorial(k) {
+    let r = 1;
+    for (let i = 2; i <= k; i++) r *= i;
+    return r;
+  }
+  function besselJ(order, x) {
+    let sum = 0;
+    const halfX = x / 2;
+    for (let k = 0; k < 25; k++) {
+      const num = Math.pow(-1, k) * Math.pow(halfX, 2 * k + order);
+      const den = factorial(k) * factorial(k + order);
+      sum += num / den;
+    }
+    return sum;
+  }
+  // approximate n-th positive zero of J_m (asymptotic McMahon expansion)
+  function besselZero(order, k) {
+    return (k + order / 2 - 0.25) * Math.PI;
+  }
+
+  // Square / rectangular plate (normalized coords in [0,1], rectangle reuses the
+  // same math since side-length ratio only rescales the mode index, not the form)
+  function chladniRect(x, y, m, n) {
     const a = x * Math.PI;
     const b = y * Math.PI;
     return Math.cos(n * a) * Math.cos(m * b) - Math.cos(m * a) * Math.cos(n * b);
   }
 
+  // Circular plate: radial Bessel mode combined with an angular harmonic,
+  // the classic circular-Chladni combination J_m(k * r) * cos(m * theta)
+  function chladniCircle(x, y, m, n) {
+    const dx = x - 0.5;
+    const dy = y - 0.5;
+    const r = Math.sqrt(dx * dx + dy * dy) * 2; // 0 at center, 1 at rim
+    const theta = Math.atan2(dy, dx);
+    const k = besselZero(m, Math.max(n, 1));
+    return besselJ(m, k * r) * Math.cos(m * theta);
+  }
+
+  function chladni(x, y, m, n) {
+    return shape === 'circle' ? chladniCircle(x, y, m, n) : chladniRect(x, y, m, n);
+  }
+
   function step() {
-    const amp = vibration / 100;      // vibration jitter amount
-    const spd = (speed / 100) * 0.018; // step size toward nodal lines
+    const mat = MATERIALS[material];
+    const thicknessFactor = thickness / 4; // 1.0 at the default slider value
+    const amp = (vibration / 100) * mat.damping * thicknessFactor;
+    // thicker / more damped plates settle into their pattern more slowly
+    const spd = (speed / 100) * 0.018 * mat.speedMul / thicknessFactor;
     const eps = 0.0025;
 
     for (let i = 0; i < particles.length; i++) {
@@ -268,10 +379,21 @@
       p.x += (Math.random() - 0.5) * 0.006 * amp;
       p.y += (Math.random() - 0.5) * 0.006 * amp;
 
-      if (p.x < 0) p.x = 0;
-      if (p.x > 1) p.x = 1;
-      if (p.y < 0) p.y = 0;
-      if (p.y > 1) p.y = 1;
+      if (shape === 'circle') {
+        const dx = p.x - 0.5;
+        const dy = p.y - 0.5;
+        const r = Math.sqrt(dx * dx + dy * dy);
+        if (r > 0.5) {
+          const s = 0.5 / r;
+          p.x = 0.5 + dx * s;
+          p.y = 0.5 + dy * s;
+        }
+      } else {
+        if (p.x < 0) p.x = 0;
+        if (p.x > 1) p.x = 1;
+        if (p.y < 0) p.y = 0;
+        if (p.y > 1) p.y = 1;
+      }
     }
   }
 
@@ -282,13 +404,20 @@
     // plate outline (subtle)
     ctx.strokeStyle = 'rgba(255,255,255,0.08)';
     ctx.lineWidth = 1;
-    ctx.strokeRect(originX + 0.5, originY + 0.5, plateSize, plateSize);
+    if (shape === 'circle') {
+      ctx.beginPath();
+      ctx.arc(originX + plateW / 2, originY + plateH / 2, plateW / 2, 0, Math.PI * 2);
+      ctx.stroke();
+    } else {
+      ctx.strokeRect(originX + 0.5, originY + 0.5, plateW, plateH);
+    }
 
-    ctx.fillStyle = 'rgba(255,255,255,0.9)';
+    const [r, g, b] = MATERIALS[material].tint;
+    ctx.fillStyle = `rgba(${r}, ${g}, ${b}, 0.9)`;
     for (let i = 0; i < particles.length; i++) {
       const p = particles[i];
-      const px = originX + p.x * plateSize;
-      const py = originY + p.y * plateSize;
+      const px = originX + p.x * plateW;
+      const py = originY + p.y * plateH;
       ctx.fillRect(px, py, 1.1, 1.1);
     }
   }
@@ -305,6 +434,7 @@
     particlesVal.textContent = particleCount;
     vibrationVal.textContent = vibration;
     speedVal.textContent = speed;
+    thicknessVal.textContent = thickness;
   }
 
   mSlider.addEventListener('input', () => {
@@ -339,6 +469,19 @@
 
   scatterBtn.addEventListener('click', () => {
     createParticles(particleCount);
+  });
+
+  shapeSelect.addEventListener('change', () => {
+    shape = shapeSelect.value;
+    resize();
+    createParticles(particleCount);
+  });
+  materialSelect.addEventListener('change', () => {
+    material = materialSelect.value;
+  });
+  thicknessSlider.addEventListener('input', () => {
+    thickness = parseInt(thicknessSlider.value, 10);
+    syncLabels();
   });
 
   toggle.addEventListener('click', () => {
