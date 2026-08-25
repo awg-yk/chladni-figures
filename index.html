@@ -143,6 +143,24 @@
     color: rgba(255,255,255,0.45);
     margin-bottom: 6px;
   }
+  details {
+    margin-top: 4px;
+  }
+  summary {
+    cursor: pointer;
+    font-size: 11px;
+    color: rgba(255,255,255,0.55);
+    margin-bottom: 10px;
+    user-select: none;
+  }
+  summary:hover {
+    color: rgba(255,255,255,0.85);
+  }
+  .subrow {
+    font-size: 10px;
+    color: rgba(255,255,255,0.35);
+    margin: -6px 0 10px;
+  }
 </style>
 </head>
 <body>
@@ -164,34 +182,45 @@
 
   <div class="divider"></div>
 
-  <div class="modelabel">モード A (m1, n1)</div>
   <div class="row">
-    <label for="m1">m1</label>
-    <input type="range" id="m1" min="0" max="12" step="1" value="3">
-    <span class="val" id="m1Val">3</span>
+    <label for="preset">模様</label>
+    <select id="preset"></select>
   </div>
-  <div class="row">
-    <label for="n1">n1</label>
-    <input type="range" id="n1" min="0" max="12" step="1" value="5">
-    <span class="val" id="n1Val">5</span>
-  </div>
+  <div class="subrow">選ぶだけで模様が変わります</div>
 
-  <div class="modelabel">モード B (m2, n2)</div>
-  <div class="row">
-    <label for="m2">m2</label>
-    <input type="range" id="m2" min="0" max="12" step="1" value="7">
-    <span class="val" id="m2Val">7</span>
-  </div>
-  <div class="row">
-    <label for="n2">n2</label>
-    <input type="range" id="n2" min="0" max="12" step="1" value="2">
-    <span class="val" id="n2Val">2</span>
-  </div>
-  <div class="row">
-    <label for="mix">重ね合わせ</label>
-    <input type="range" id="mix" min="0" max="100" step="1" value="0">
-    <span class="val" id="mixVal">0</span>
-  </div>
+  <details id="advanced">
+    <summary>詳細設定(数値で微調整)</summary>
+
+    <div class="modelabel">パターン①</div>
+    <div class="row">
+      <label for="m1">たて</label>
+      <input type="range" id="m1" min="0" max="12" step="1" value="3">
+      <span class="val" id="m1Val">3</span>
+    </div>
+    <div class="row">
+      <label for="n1">よこ</label>
+      <input type="range" id="n1" min="0" max="12" step="1" value="5">
+      <span class="val" id="n1Val">5</span>
+    </div>
+
+    <div class="modelabel">パターン②</div>
+    <div class="row">
+      <label for="m2">たて</label>
+      <input type="range" id="m2" min="0" max="12" step="1" value="7">
+      <span class="val" id="m2Val">7</span>
+    </div>
+    <div class="row">
+      <label for="n2">よこ</label>
+      <input type="range" id="n2" min="0" max="12" step="1" value="2">
+      <span class="val" id="n2Val">2</span>
+    </div>
+    <div class="row">
+      <label for="mix">①と②を混ぜる</label>
+      <input type="range" id="mix" min="0" max="100" step="1" value="0">
+      <span class="val" id="mixVal">0</span>
+    </div>
+    <div class="subrow">左いっぱいでパターン①のみ、右いっぱいでパターン②のみ</div>
+  </details>
 
   <div class="divider"></div>
 
@@ -212,7 +241,7 @@
   </div>
 </div>
 
-<div id="hint">ドラッグでモードAを変更 / スクロールでズーム</div>
+<div id="hint">ドラッグでパターン①を変更</div>
 
 <script>
 (function () {
@@ -222,6 +251,7 @@
   const PARTICLE_COUNT = 20000;
 
   const shapeSelect = document.getElementById('shape');
+  const presetSelect = document.getElementById('preset');
   const m1Slider = document.getElementById('m1');
   const n1Slider = document.getElementById('n1');
   const m2Slider = document.getElementById('m2');
@@ -255,6 +285,42 @@
   let speed = parseInt(speedSlider.value, 10); // px/sec
 
   let particles = [];
+
+  // Named, easy-to-pick presets for people unfamiliar with mode numbers.
+  const PRESETS = [
+    { name: '花びら',   m1: 2, n1: 3, m2: 3, n2: 4, mix: 30 },
+    { name: '格子',     m1: 3, n1: 5, m2: 0, n2: 0, mix: 0  },
+    { name: '星',       m1: 4, n1: 5, m2: 5, n2: 4, mix: 50 },
+    { name: '渦巻き',   m1: 6, n1: 2, m2: 2, n2: 6, mix: 40 },
+    { name: '波紋',     m1: 1, n1: 8, m2: 8, n2: 1, mix: 55 },
+    { name: '雪の結晶', m1: 7, n1: 7, m2: 3, n2: 8, mix: 65 },
+    { name: '迷路',     m1: 9, n1: 3, m2: 3, n2: 9, mix: 45 },
+    { name: 'カスタム' },
+  ];
+
+  function populatePresets() {
+    presetSelect.innerHTML = '';
+    for (const p of PRESETS) {
+      const opt = document.createElement('option');
+      opt.value = p.name;
+      opt.textContent = p.name;
+      presetSelect.appendChild(opt);
+    }
+  }
+
+  function applyPreset(name) {
+    const p = PRESETS.find((x) => x.name === name);
+    if (!p || p.name === 'カスタム') return;
+    m1 = p.m1; n1 = p.n1; m2 = p.m2; n2 = p.n2; mix = p.mix;
+    m1Slider.value = m1; n1Slider.value = n1;
+    m2Slider.value = m2; n2Slider.value = n2;
+    mixSlider.value = mix;
+    syncLabels();
+  }
+
+  function markCustom() {
+    presetSelect.value = 'カスタム';
+  }
 
   function resize() {
     DPR = Math.min(window.devicePixelRatio || 1, 2);
@@ -442,26 +508,22 @@
     speedVal.textContent = speed;
   }
 
-  m1Slider.addEventListener('input', () => { m1 = parseInt(m1Slider.value, 10); syncLabels(); });
-  n1Slider.addEventListener('input', () => { n1 = parseInt(n1Slider.value, 10); syncLabels(); });
-  m2Slider.addEventListener('input', () => { m2 = parseInt(m2Slider.value, 10); syncLabels(); });
-  n2Slider.addEventListener('input', () => { n2 = parseInt(n2Slider.value, 10); syncLabels(); });
-  mixSlider.addEventListener('input', () => { mix = parseInt(mixSlider.value, 10); syncLabels(); });
+  m1Slider.addEventListener('input', () => { m1 = parseInt(m1Slider.value, 10); markCustom(); syncLabels(); });
+  n1Slider.addEventListener('input', () => { n1 = parseInt(n1Slider.value, 10); markCustom(); syncLabels(); });
+  m2Slider.addEventListener('input', () => { m2 = parseInt(m2Slider.value, 10); markCustom(); syncLabels(); });
+  n2Slider.addEventListener('input', () => { n2 = parseInt(n2Slider.value, 10); markCustom(); syncLabels(); });
+  mixSlider.addEventListener('input', () => { mix = parseInt(mixSlider.value, 10); markCustom(); syncLabels(); });
   vibrationSlider.addEventListener('input', () => { vibration = parseInt(vibrationSlider.value, 10); syncLabels(); });
   speedSlider.addEventListener('input', () => { speed = parseInt(speedSlider.value, 10); syncLabels(); });
 
+  presetSelect.addEventListener('change', () => {
+    applyPreset(presetSelect.value);
+  });
+
   randomizeBtn.addEventListener('click', () => {
-    m1 = Math.floor(Math.random() * 11) + 1;
-    n1 = Math.floor(Math.random() * 11) + 1;
-    m2 = Math.floor(Math.random() * 11) + 1;
-    n2 = Math.floor(Math.random() * 11) + 1;
-    mix = Math.floor(Math.random() * 101);
-    m1Slider.value = m1;
-    n1Slider.value = n1;
-    m2Slider.value = m2;
-    n2Slider.value = n2;
-    mixSlider.value = mix;
-    syncLabels();
+    const idx = Math.floor(Math.random() * (PRESETS.length - 1)); // exclude "カスタム"
+    presetSelect.value = PRESETS[idx].name;
+    applyPreset(PRESETS[idx].name);
   });
 
   scatterBtn.addEventListener('click', () => {
@@ -491,14 +553,17 @@
     const dy = e.clientY - dragStart.y;
     const newM1 = Math.min(12, Math.max(0, Math.round(dragStart.m1 + dx / 40)));
     const newN1 = Math.min(12, Math.max(0, Math.round(dragStart.n1 - dy / 40)));
-    if (newM1 !== m1) { m1 = newM1; m1Slider.value = m1; }
-    if (newN1 !== n1) { n1 = newN1; n1Slider.value = n1; }
+    if (newM1 !== m1) { m1 = newM1; m1Slider.value = m1; markCustom(); }
+    if (newN1 !== n1) { n1 = newN1; n1Slider.value = n1; markCustom(); }
     syncLabels();
   });
   window.addEventListener('pointerup', () => { dragging = false; });
 
   window.addEventListener('resize', resize);
 
+  populatePresets();
+  presetSelect.value = '花びら';
+  applyPreset('花びら');
   resize();
   createParticles(PARTICLE_COUNT);
   syncLabels();
