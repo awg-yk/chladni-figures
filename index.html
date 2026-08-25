@@ -110,6 +110,14 @@
   button:hover {
     background: rgba(255,255,255,0.18);
   }
+  button[aria-pressed="true"] {
+    background: rgba(255,90,90,0.22);
+    border-color: rgba(255,90,90,0.55);
+    color: #ffdede;
+  }
+  #volumeRow.muted {
+    opacity: 0.4;
+  }
   #toggle {
     position: fixed;
     top: 16px;
@@ -203,6 +211,15 @@
     <span class="val" id="freqVal">790 Hz</span>
   </div>
   <div class="subrow" id="modeInfo">&nbsp;</div>
+
+  <div class="btnrow">
+    <button id="sound" aria-pressed="false">♪ 音を鳴らす</button>
+  </div>
+  <div class="row" id="volumeRow">
+    <label for="volume">音量</label>
+    <input type="range" id="volume" min="0" max="100" step="1" value="30">
+    <span class="val" id="volumeVal">30</span>
+  </div>
 
   <div class="divider"></div>
 
@@ -737,11 +754,97 @@
     speedVal.textContent = speed;
   }
 
+  // ---------------------------------------------------------------------
+  // The drive tone: a sine at exactly the frequency feeding the plate, the
+  // signal generator a real Chladni rig runs into its speaker.
+  // ---------------------------------------------------------------------
+  const soundBtn = document.getElementById('sound');
+  const volumeSlider = document.getElementById('volume');
+  const volumeVal = document.getElementById('volumeVal');
+  const volumeRow = document.getElementById('volumeRow');
+
+  let audioCtx = null;
+  let osc = null;
+  let masterGain = null;
+  let soundOn = false;
+  let volume = parseInt(volumeSlider.value, 10);
+
+  // The ear is far more sensitive around 2-4 kHz than at the bottom of the
+  // range, so hold the tone back as it climbs — otherwise sweeping the
+  // slider turns into a painful treble blast at the same nominal volume.
+  function loudnessCompensation(hz) {
+    return hz <= 1000 ? 1 : Math.pow(1000 / hz, 0.35);
+  }
+  function targetGain() {
+    if (!soundOn) return 0;
+    return 0.18 * (volume / 100) * loudnessCompensation(freq);
+  }
+  function applyGain(timeConstant) {
+    if (!masterGain) return;
+    masterGain.gain.setTargetAtTime(targetGain(), audioCtx.currentTime, timeConstant);
+  }
+  function applyFreq() {
+    if (!osc) return;
+    // glide rather than jump, so dragging the slider does not click
+    osc.frequency.setTargetAtTime(freq, audioCtx.currentTime, 0.012);
+  }
+
+  function ensureAudio() {
+    if (audioCtx) return true;
+    const Ctor = window.AudioContext || window.webkitAudioContext;
+    if (!Ctor) return false;
+    audioCtx = new Ctor();
+    masterGain = audioCtx.createGain();
+    masterGain.gain.value = 0;
+    masterGain.connect(audioCtx.destination);
+    osc = audioCtx.createOscillator();
+    osc.type = 'sine';
+    osc.frequency.value = freq;
+    osc.connect(masterGain);
+    osc.start();
+    return true;
+  }
+
+  function setSound(on) {
+    if (on && !ensureAudio()) {
+      soundBtn.textContent = '音を再生できません';
+      soundBtn.disabled = true;
+      return;
+    }
+    soundOn = on;
+    soundBtn.setAttribute('aria-pressed', String(on));
+    soundBtn.textContent = on ? '■ 音を止める' : '♪ 音を鳴らす';
+    volumeRow.classList.toggle('muted', !on);
+    if (!audioCtx) return;
+    if (on && audioCtx.state === 'suspended') audioCtx.resume();
+    applyGain(0.02); // short ramp instead of a hard switch, to avoid a click
+  }
+
+  soundBtn.addEventListener('click', () => setSound(!soundOn));
+
+  volumeSlider.addEventListener('input', () => {
+    volume = parseInt(volumeSlider.value, 10);
+    volumeVal.textContent = volume;
+    applyGain(0.02);
+  });
+
+  // A tone left playing behind a hidden tab is just noise; the simulation is
+  // paused there anyway because animation frames stop firing.
+  document.addEventListener('visibilitychange', () => {
+    if (!audioCtx || !soundOn) return;
+    if (document.hidden) audioCtx.suspend();
+    else audioCtx.resume();
+  });
+
+  volumeRow.classList.add('muted');
+
   freqSlider.addEventListener('input', () => {
     freq = parseInt(freqSlider.value, 10);
     syncLabels();
     recomputeActiveModes();
     fieldDirty = true;
+    applyFreq();
+    applyGain(0.05); // the loudness compensation moves with the frequency
   });
   vibrationSlider.addEventListener('input', () => {
     vibration = parseInt(vibrationSlider.value, 10);
@@ -764,6 +867,8 @@
     syncLabels();
     recomputeActiveModes();
     fieldDirty = true;
+    applyFreq();
+    applyGain(0.05);
   });
 
   scatterBtn.addEventListener('click', createParticles);
