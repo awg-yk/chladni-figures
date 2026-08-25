@@ -23,12 +23,14 @@
     display: block;
     background: #000;
     touch-action: none;
+    cursor: crosshair;
   }
   #panel {
     position: fixed;
     top: 16px;
     left: 16px;
-    width: 260px;
+    width: 292px;
+    box-sizing: border-box;
     background: rgba(20, 20, 20, 0.72);
     backdrop-filter: blur(8px);
     border: 1px solid rgba(255, 255, 255, 0.12);
@@ -39,13 +41,13 @@
     transition: transform 0.25s ease, opacity 0.25s ease;
   }
   #panel.collapsed {
-    transform: translateX(-280px);
+    transform: translateX(-320px);
     opacity: 0;
     pointer-events: none;
   }
   #panel h1 {
     font-size: 15px;
-    margin: 0 0 10px;
+    margin: 0 0 12px;
     font-weight: 600;
     letter-spacing: 0.02em;
     color: #fff;
@@ -64,13 +66,14 @@
     white-space: nowrap;
   }
   .row .val {
-    width: 42px;
+    width: 54px;
     text-align: right;
     color: #fff;
     font-variant-numeric: tabular-nums;
   }
   input[type="range"] {
     flex: 1 1 auto;
+    min-width: 0;
     accent-color: #fff;
     height: 4px;
   }
@@ -110,7 +113,7 @@
   #toggle {
     position: fixed;
     top: 16px;
-    left: 16px;
+    left: 324px;
     width: 36px;
     height: 36px;
     border-radius: 10px;
@@ -124,6 +127,10 @@
     font-size: 16px;
     z-index: 5;
     backdrop-filter: blur(8px);
+    transition: left 0.25s ease;
+  }
+  body.panel-hidden #toggle {
+    left: 16px;
   }
   #hint {
     position: fixed;
@@ -149,6 +156,7 @@
     font-size: 10px;
     color: rgba(255,255,255,0.35);
     margin: -6px 0 10px;
+    line-height: 1.5;
   }
 </style>
 </head>
@@ -174,10 +182,10 @@
   <div class="modelabel">スピーカーの周波数</div>
   <div class="row">
     <label for="freq">周波数</label>
-    <input type="range" id="freq" min="100" max="2500" step="5" value="820">
-    <span class="val" id="freqVal">820</span>
+    <input type="range" id="freq" min="60" max="8000" step="5" value="790">
+    <span class="val" id="freqVal">790 Hz</span>
   </div>
-  <div class="subrow">Hz — 低いほど単純、高いほど複雑な模様に</div>
+  <div class="subrow" id="modeInfo">&nbsp;</div>
 
   <div class="divider"></div>
 
@@ -187,7 +195,7 @@
     <span class="val" id="vibrationVal">35</span>
   </div>
   <div class="row">
-    <label for="speed">移動速度 (px/秒)</label>
+    <label for="speed">砂の速さ</label>
     <input type="range" id="speed" min="5" max="400" step="5" value="140">
     <span class="val" id="speedVal">140</span>
   </div>
@@ -198,7 +206,7 @@
   </div>
 </div>
 
-<div id="hint">板をドラッグしてスピーカー(●)の位置を動かせます</div>
+<div id="hint">板をドラッグしてスピーカー(◎)の位置を動かせます</div>
 
 <script>
 (function () {
@@ -206,14 +214,21 @@
   const ctx = canvas.getContext('2d');
 
   const PARTICLE_COUNT = 20000;
-  const MAX_MODE = 10;       // candidate mode indices explored, 0..MAX_MODE
-  const FREQ_SCALE = 140;    // Hz per unit of sqrt(m^2+n^2) / Bessel-zero scale
-  const GAMMA = 55;          // Hz, resonance bandwidth (Lorentzian half-width)
-  const ACTIVE_LIMIT = 8;    // keep only the most strongly-resonating modes
+  const GRID = 320;          // resolution of the precomputed displacement field
+  const RAD_N = 2048;        // radial lookup resolution (circular plate)
+  const R_MAX = 1.5;         // max normalized radius covered by the radial table
+  const MAX_IDX = 9;         // highest mode index for rectangular plates
+  const MAX_ANG = 8;         // highest angular order for the circular plate
+  const MAX_RAD = 6;         // highest radial order for the circular plate
+  const ACTIVE_LIMIT = 12;   // how many resonating modes are summed
+  const FREQ_MAX = 8000;     // slider maximum, Hz
+  const Q_FACTOR = 50;       // resonance sharpness (bandwidth = freq / Q)
+  const RECT_ASPECT = 0.62;  // short side / long side for the rectangular plate
 
   const shapeSelect = document.getElementById('shape');
   const freqSlider = document.getElementById('freq');
   const freqVal = document.getElementById('freqVal');
+  const modeInfo = document.getElementById('modeInfo');
   const vibrationSlider = document.getElementById('vibration');
   const speedSlider = document.getElementById('speed');
   const vibrationVal = document.getElementById('vibrationVal');
@@ -224,23 +239,330 @@
   const scatterBtn = document.getElementById('scatter');
 
   let W, H, DPR;
-  let plateW, plateH; // plate footprint in px (square/rect); diameter for circle
-  let originX, originY; // top-left of plate bounding box on canvas
+  let plateW, plateH;   // plate footprint in px
+  let originX, originY; // top-left of the plate's bounding box
 
   let shape = shapeSelect.value;
   let freq = parseInt(freqSlider.value, 10);
   let vibration = parseInt(vibrationSlider.value, 10);
-  let speed = parseInt(speedSlider.value, 10); // px/sec
+  let speed = parseInt(speedSlider.value, 10); // px/sec at an antinode
 
-  // Drive point: where the speaker touches the plate, in normalized [0,1]
-  // coordinates. The exact center is a node of every mode on a square plate
-  // (so nothing would ever be excited there), so default slightly off-center,
-  // as a speaker post in a real Chladni setup usually sits.
-  let driveX = 0.36;
-  let driveY = 0.64;
+  // Where the speaker touches the plate, in normalized [0,1] plate coordinates.
+  // A real Chladni rig drives the plate from the centre by default.
+  let driveX = 0.5;
+  let driveY = 0.5;
 
-  let particles = [];
+  let particles = null; // flat [x0,y0,x1,y1,...] for speed
 
+  // ---------------------------------------------------------------------
+  // Bessel functions of the first kind.
+  // Ascending series below x=12 (stable and exact there); Abramowitz &
+  // Stegun asymptotic J0/J1 plus upward recurrence above, which is stable
+  // because every order we need is well below x there.
+  // ---------------------------------------------------------------------
+  function j0Large(x) {
+    const z = 8 / x, y = z * z, xx = x - 0.785398164;
+    const p = 1 + y * (-0.1098628627e-2 + y * (0.2734510407e-4 + y * (-0.2073370639e-5 + y * 0.2093887211e-6)));
+    const q = -0.1562499995e-1 + y * (0.1430488765e-3 + y * (-0.6911147651e-5 + y * (0.7621095161e-6 + y * (-0.934935152e-7))));
+    return Math.sqrt(0.636619772 / x) * (Math.cos(xx) * p - z * Math.sin(xx) * q);
+  }
+  function j1Large(x) {
+    const z = 8 / x, y = z * z, xx = x - 2.356194491;
+    const p = 1 + y * (0.183105e-2 + y * (-0.3516396496e-4 + y * (0.2457520174e-5 + y * (-0.240337019e-6))));
+    const q = 0.04687499995 + y * (-0.2002690873e-3 + y * (0.8449199096e-5 + y * (-0.88228987e-6 + y * 0.105787412e-6)));
+    return Math.sqrt(0.636619772 / x) * (Math.cos(xx) * p - z * Math.sin(xx) * q);
+  }
+  function besselJ(order, x) {
+    if (x < 1e-12) return order === 0 ? 1 : 0;
+    if (x < 12) {
+      let term = 1;
+      for (let i = 1; i <= order; i++) term *= (x / 2) / i;
+      let sum = term;
+      const h2 = (x / 2) * (x / 2);
+      for (let k = 1; k < 60; k++) {
+        term *= -h2 / (k * (k + order));
+        sum += term;
+        if (Math.abs(term) < 1e-17 * Math.abs(sum)) break;
+      }
+      return sum;
+    }
+    let jm = j0Large(x), j = j1Large(x);
+    if (order === 0) return jm;
+    if (order === 1) return j;
+    for (let m = 1; m < order; m++) {
+      const next = (2 * m / x) * j - jm;
+      jm = j;
+      j = next;
+    }
+    return j;
+  }
+  // k-th positive zero of J_order (McMahon expansion with first correction)
+  function besselZero(order, k) {
+    const b = (k + order / 2 - 0.25) * Math.PI;
+    return b - (4 * order * order - 1) / (8 * b);
+  }
+
+  // ---------------------------------------------------------------------
+  // Mode catalogue.
+  //
+  // A Chladni plate is a stiff plate, not a drum skin, so its eigen-
+  // frequencies go as the square of the wavenumber (f is proportional to
+  // lambda below), which is why real plates need kilohertz drive to show
+  // intricate figures.
+  //
+  // Degenerate partners matter: modes that share an eigenfrequency come in
+  // pairs, and including both means no drive position can ever silence the
+  // plate completely — exactly how a real plate behaves.
+  // ---------------------------------------------------------------------
+  let modeCatalogue = [];
+  let freqScale = 1;
+
+  function buildModeCatalogue() {
+    const list = [];
+    if (shape === 'circle') {
+      for (let m = 0; m <= MAX_ANG; m++) {
+        for (let n = 1; n <= MAX_RAD; n++) {
+          const k = besselZero(m, n);
+          const lambda = k * k;
+          // cos(m*theta) member, plus its sin(m*theta) partner when m > 0
+          list.push({ kind: 'circle', m, k, lambda, phase: 'cos' });
+          if (m > 0) list.push({ kind: 'circle', m, k, lambda, phase: 'sin' });
+        }
+      }
+    } else if (shape === 'rect') {
+      // A rectangle has no square symmetry, so its modes are plain products
+      // and the two directions carry different stiffness.
+      for (let mx = 0; mx <= MAX_IDX; mx++) {
+        for (let my = 0; my <= MAX_IDX; my++) {
+          if (mx === 0 && my === 0) continue;
+          const ky = my / RECT_ASPECT;
+          list.push({ kind: 'rect', mx, my, lambda: mx * mx + ky * ky });
+        }
+      }
+    } else {
+      // Square plate: each unordered pair {a,b} gives a degenerate pair, the
+      // antisymmetric combination (the classic Chladni figure) and the
+      // symmetric one. a === b has only the symmetric member.
+      for (let a = 0; a <= MAX_IDX; a++) {
+        for (let b = a; b <= MAX_IDX; b++) {
+          if (a === 0 && b === 0) continue;
+          const lambda = a * a + b * b;
+          list.push({ kind: 'square', a, b, lambda, sgn: 1 });
+          if (a !== b) list.push({ kind: 'square', a, b, lambda, sgn: -1 });
+        }
+      }
+    }
+    let maxLambda = 0;
+    for (const mode of list) maxLambda = Math.max(maxLambda, mode.lambda);
+    // Calibrate so each shape's spectrum spans the whole slider range.
+    freqScale = FREQ_MAX / maxLambda;
+    for (const mode of list) mode.freq = mode.lambda * freqScale;
+    modeCatalogue = list;
+  }
+
+  // Mode shape evaluated at an arbitrary point (used for the drive coupling)
+  function modeAt(mode, x, y) {
+    if (mode.kind === 'square') {
+      const ax = Math.cos(mode.b * Math.PI * x), ay = Math.cos(mode.a * Math.PI * y);
+      const bx = Math.cos(mode.a * Math.PI * x), by = Math.cos(mode.b * Math.PI * y);
+      return ax * ay + mode.sgn * bx * by;
+    }
+    if (mode.kind === 'rect') {
+      return Math.cos(mode.mx * Math.PI * x) * Math.cos(mode.my * Math.PI * y);
+    }
+    const dx = x - 0.5, dy = y - 0.5;
+    const r = Math.sqrt(dx * dx + dy * dy) * 2;
+    const th = Math.atan2(dy, dx);
+    const ang = mode.phase === 'cos' ? Math.cos(mode.m * th) : Math.sin(mode.m * th);
+    return besselJ(mode.m, mode.k * r) * ang;
+  }
+
+  // Which modes are ringing right now: a Lorentzian resonance in frequency
+  // times the plate's displacement at the drive point (a speaker sitting on
+  // a mode's own node line cannot excite that mode at all).
+  let activeModes = [];
+
+  function recomputeActiveModes() {
+    const bandwidth = Math.max(15, freq / Q_FACTOR);
+    const scored = [];
+    for (const mode of modeCatalogue) {
+      const detune = freq - mode.freq;
+      const resonance = 1 / (detune * detune + bandwidth * bandwidth);
+      const coeff = resonance * modeAt(mode, driveX, driveY);
+      if (coeff !== 0) scored.push({ mode, coeff });
+    }
+    scored.sort((p, q) => Math.abs(q.coeff) - Math.abs(p.coeff));
+    const top = scored.slice(0, ACTIVE_LIMIT);
+    const total = top.reduce((s, c) => s + Math.abs(c.coeff), 0);
+    if (total > 0) for (const c of top) c.coeff /= total;
+    activeModes = top;
+    updateModeInfo();
+  }
+
+  function updateModeInfo() {
+    if (activeModes.length === 0) {
+      modeInfo.textContent = 'この位置では板が共振しません';
+      return;
+    }
+    const lead = activeModes[0].mode;
+    const label = lead.kind === 'circle'
+      ? `円形モード m=${lead.m}`
+      : lead.kind === 'rect'
+        ? `モード (${lead.mx}, ${lead.my})`
+        : `モード (${lead.a}, ${lead.b})`;
+    modeInfo.textContent = `共振中: ${label} ほか ${activeModes.length - 1} 個`;
+  }
+
+  // ---------------------------------------------------------------------
+  // Precomputed displacement field.
+  //
+  // Evaluating a dozen mode shapes per grain per frame is far too slow
+  // (it ran at a couple of frames per second), so the field and its
+  // gradient are sampled onto a grid whenever the drive changes, and the
+  // grains just read from it.
+  // ---------------------------------------------------------------------
+  const field = new Float32Array(GRID * GRID);
+  const gradX = new Float32Array(GRID * GRID);
+  const gradY = new Float32Array(GRID * GRID);
+  let fieldDirty = true;
+
+  let cosTable = null;  // cosTable[k][i] = cos(k*PI*i/(GRID-1)), rectangular plates
+  let cellR = null;     // per-cell normalized radius, circular plate
+  let cellCos = null;   // per-cell cos(theta)
+  let cellSin = null;   // per-cell sin(theta)
+
+  function buildStaticTables() {
+    if (shape === 'circle') {
+      cosTable = null;
+      cellR = new Float32Array(GRID * GRID);
+      cellCos = new Float32Array(GRID * GRID);
+      cellSin = new Float32Array(GRID * GRID);
+      for (let j = 0; j < GRID; j++) {
+        const y = j / (GRID - 1) - 0.5;
+        for (let i = 0; i < GRID; i++) {
+          const x = i / (GRID - 1) - 0.5;
+          const r = Math.sqrt(x * x + y * y);
+          const idx = j * GRID + i;
+          cellR[idx] = r * 2;
+          if (r < 1e-9) {
+            cellCos[idx] = 1;
+            cellSin[idx] = 0;
+          } else {
+            cellCos[idx] = x / r;
+            cellSin[idx] = y / r;
+          }
+        }
+      }
+    } else {
+      cellR = cellCos = cellSin = null;
+      cosTable = [];
+      for (let k = 0; k <= MAX_IDX; k++) {
+        const row = new Float32Array(GRID);
+        for (let i = 0; i < GRID; i++) row[i] = Math.cos(k * Math.PI * i / (GRID - 1));
+        cosTable[k] = row;
+      }
+    }
+    fieldDirty = true;
+  }
+
+  function rebuildField() {
+    field.fill(0);
+
+    if (shape === 'circle') {
+      // Group the active modes by angular order, so each order needs just one
+      // radial lookup table and one cos/sin of (m * theta) per cell.
+      const radCos = [], radSin = [];
+      let maxM = 0;
+      for (const { mode, coeff } of activeModes) {
+        const bucket = mode.phase === 'cos' ? radCos : radSin;
+        if (!bucket[mode.m]) bucket[mode.m] = new Float32Array(RAD_N + 1);
+        const table = bucket[mode.m];
+        for (let t = 0; t <= RAD_N; t++) {
+          table[t] += coeff * besselJ(mode.m, mode.k * (t / RAD_N) * R_MAX);
+        }
+        if (mode.m > maxM) maxM = mode.m;
+      }
+      for (let idx = 0; idx < GRID * GRID; idx++) {
+        const t = Math.min(RAD_N, (cellR[idx] / R_MAX * RAD_N) | 0);
+        const ct = cellCos[idx], st = cellSin[idx];
+        let sum = radCos[0] ? radCos[0][t] : 0;
+        let cPrev = 1, sPrev = 0, cCur = ct, sCur = st;
+        for (let m = 1; m <= maxM; m++) {
+          if (radCos[m]) sum += radCos[m][t] * cCur;
+          if (radSin[m]) sum += radSin[m][t] * sCur;
+          const cNext = 2 * ct * cCur - cPrev;
+          const sNext = 2 * ct * sCur - sPrev;
+          cPrev = cCur; sPrev = sCur; cCur = cNext; sCur = sNext;
+        }
+        field[idx] = sum;
+      }
+    } else {
+      for (const { mode, coeff } of activeModes) {
+        if (mode.kind === 'rect') {
+          const rowX = cosTable[mode.mx], rowY = cosTable[mode.my];
+          for (let j = 0; j < GRID; j++) {
+            const cy = coeff * rowY[j];
+            const base = j * GRID;
+            for (let i = 0; i < GRID; i++) field[base + i] += cy * rowX[i];
+          }
+        } else {
+          const rowA = cosTable[mode.a], rowB = cosTable[mode.b], sgn = mode.sgn;
+          for (let j = 0; j < GRID; j++) {
+            const ay = coeff * rowA[j], by = coeff * sgn * rowB[j];
+            const base = j * GRID;
+            for (let i = 0; i < GRID; i++) {
+              field[base + i] += ay * rowB[i] + by * rowA[i];
+            }
+          }
+        }
+      }
+    }
+
+    // Normalise to unit peak so "sand speed" means real pixels per second
+    // at an antinode, and gradients stay comparable between patterns.
+    let peak = 0;
+    for (let idx = 0; idx < field.length; idx++) {
+      const v = field[idx] < 0 ? -field[idx] : field[idx];
+      if (v > peak) peak = v;
+    }
+    if (peak > 0) {
+      const inv = 1 / peak;
+      for (let idx = 0; idx < field.length; idx++) field[idx] *= inv;
+    }
+
+    // Central differences, in normalized plate units.
+    const h2 = 2 / (GRID - 1);
+    for (let j = 0; j < GRID; j++) {
+      const base = j * GRID;
+      const up = (j > 0 ? j - 1 : 0) * GRID;
+      const dn = (j < GRID - 1 ? j + 1 : GRID - 1) * GRID;
+      for (let i = 0; i < GRID; i++) {
+        const l = i > 0 ? i - 1 : 0;
+        const r = i < GRID - 1 ? i + 1 : GRID - 1;
+        gradX[base + i] = (field[base + r] - field[base + l]) / h2;
+        gradY[base + i] = (field[dn + i] - field[up + i]) / h2;
+      }
+    }
+    fieldDirty = false;
+  }
+
+  // Bilinear sample of the three grids at a normalized plate coordinate.
+  let sF = 0, sGX = 0, sGY = 0;
+  function sampleField(x, y) {
+    const fx = x * (GRID - 1), fy = y * (GRID - 1);
+    let i = fx | 0, j = fy | 0;
+    if (i < 0) i = 0; else if (i > GRID - 2) i = GRID - 2;
+    if (j < 0) j = 0; else if (j > GRID - 2) j = GRID - 2;
+    const tx = fx - i, ty = fy - j;
+    const a = j * GRID + i, b = a + GRID;
+    const w00 = (1 - tx) * (1 - ty), w10 = tx * (1 - ty);
+    const w01 = (1 - tx) * ty, w11 = tx * ty;
+    sF = field[a] * w00 + field[a + 1] * w10 + field[b] * w01 + field[b + 1] * w11;
+    sGX = gradX[a] * w00 + gradX[a + 1] * w10 + gradX[b] * w01 + gradX[b + 1] * w11;
+    sGY = gradY[a] * w00 + gradY[a + 1] * w10 + gradY[b] * w01 + gradY[b + 1] * w11;
+  }
+
+  // ---------------------------------------------------------------------
   function resize() {
     DPR = Math.min(window.devicePixelRatio || 1, 2);
     W = window.innerWidth;
@@ -252,180 +574,76 @@
     ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
 
     const base = Math.min(W, H) * 0.86;
-    if (shape === 'rect') {
-      plateW = base;
-      plateH = base * 0.62;
-    } else {
-      plateW = base;
-      plateH = base;
-    }
+    plateW = base;
+    plateH = shape === 'rect' ? base * RECT_ASPECT : base;
     originX = (W - plateW) / 2;
     originY = (H - plateH) / 2;
   }
 
-  function createParticles(count) {
-    particles = new Array(count);
-    if (shape === 'circle') {
-      for (let i = 0; i < count; i++) {
-        const r = Math.sqrt(Math.random());
-        const theta = Math.random() * Math.PI * 2;
-        particles[i] = {
-          x: 0.5 + 0.5 * r * Math.cos(theta),
-          y: 0.5 + 0.5 * r * Math.sin(theta),
-        };
-      }
-    } else {
-      for (let i = 0; i < count; i++) {
-        particles[i] = { x: Math.random(), y: Math.random() };
+  function createParticles() {
+    particles = new Float32Array(PARTICLE_COUNT * 2);
+    for (let i = 0; i < PARTICLE_COUNT; i++) {
+      if (shape === 'circle') {
+        const r = Math.sqrt(Math.random()) * 0.5;
+        const th = Math.random() * Math.PI * 2;
+        particles[i * 2] = 0.5 + r * Math.cos(th);
+        particles[i * 2 + 1] = 0.5 + r * Math.sin(th);
+      } else {
+        particles[i * 2] = Math.random();
+        particles[i * 2 + 1] = Math.random();
       }
     }
   }
-
-  // ---- Bessel function of the first kind (integer order), ascending series ----
-  function factorial(k) {
-    let r = 1;
-    for (let i = 2; i <= k; i++) r *= i;
-    return r;
-  }
-  function besselJ(order, x) {
-    let sum = 0;
-    const halfX = x / 2;
-    for (let k = 0; k < 25; k++) {
-      const num = Math.pow(-1, k) * Math.pow(halfX, 2 * k + order);
-      const den = factorial(k) * factorial(k + order);
-      sum += num / den;
-    }
-    return sum;
-  }
-  // approximate n-th positive zero of J_m (asymptotic McMahon expansion)
-  function besselZero(order, k) {
-    return (k + order / 2 - 0.25) * Math.PI;
-  }
-
-  // Square / rectangular plate mode shape (normalized coords in [0,1])
-  function modeRect(x, y, m, n) {
-    const a = x * Math.PI;
-    const b = y * Math.PI;
-    return Math.cos(n * a) * Math.cos(m * b) - Math.cos(m * a) * Math.cos(n * b);
-  }
-  function eigenRect(m, n) {
-    return FREQ_SCALE * Math.sqrt(m * m + n * n);
-  }
-
-  // Circular plate mode shape: J_m(k*r) * cos(m*theta)
-  function modeCircle(x, y, m, n) {
-    const dx = x - 0.5;
-    const dy = y - 0.5;
-    const r = Math.sqrt(dx * dx + dy * dy) * 2; // 0 at center, 1 at rim
-    const theta = Math.atan2(dy, dx);
-    const k = besselZero(m, Math.max(n, 1));
-    return besselJ(m, k * r) * Math.cos(m * theta);
-  }
-  function eigenCircle(m, n) {
-    return FREQ_SCALE * besselZero(m, Math.max(n, 1));
-  }
-
-  function modeShape(x, y, m, n) {
-    return shape === 'circle' ? modeCircle(x, y, m, n) : modeRect(x, y, m, n);
-  }
-  function eigenFreq(m, n) {
-    return shape === 'circle' ? eigenCircle(m, n) : eigenRect(m, n);
-  }
-
-  // The set of modes actually resonating right now, driven by the chosen
-  // frequency (which modes are "in tune") and the speaker position (a mode
-  // can't be excited if the speaker sits on one of its own node lines) —
-  // mirroring how a real driven plate responds. Recomputed whenever the
-  // frequency, drive point, or shape changes.
-  let activeModes = [];
-
-  function recomputeActiveModes() {
-    const candidates = [];
-    for (let m = 0; m <= MAX_MODE; m++) {
-      for (let n = 0; n <= MAX_MODE; n++) {
-        if (m === 0 && n === 0) continue;
-        if (shape !== 'circle' && m === n) continue; // degenerate, cancels to zero
-        const fMN = eigenFreq(m, n);
-        const detune = freq - fMN;
-        const resonance = 1 / (detune * detune + GAMMA * GAMMA);
-        const coupling = modeShape(driveX, driveY, m, n);
-        const coeff = resonance * coupling;
-        if (Math.abs(coeff) > 1e-8) candidates.push({ m, n, coeff });
-      }
-    }
-    candidates.sort((a, b) => Math.abs(b.coeff) - Math.abs(a.coeff));
-    let top = candidates.slice(0, ACTIVE_LIMIT);
-    if (top.length === 0) {
-      // the drive point landed exactly on every candidate mode's node line
-      // (can happen at symmetric points like the exact center) — nudge it
-      // slightly so the plate always has something to show.
-      driveX += 0.01;
-      driveY -= 0.01;
-      recomputeActiveModes();
-      return;
-    }
-    const total = top.reduce((s, c) => s + Math.abs(c.coeff), 0) || 1;
-    for (const c of top) c.coeff /= total;
-    activeModes = top;
-  }
-
-  function chladni(x, y) {
-    let sum = 0;
-    for (let i = 0; i < activeModes.length; i++) {
-      const c = activeModes[i];
-      sum += c.coeff * modeShape(x, y, c.m, c.n);
-    }
-    return sum;
-  }
-
-  let lastTime = performance.now();
 
   function step(dt) {
-    const amp = vibration / 100;
-    // speed is expressed as real screen pixels/second, converted to the
-    // plate's normalized [0,1] space so motion stays consistent regardless
-    // of frame rate or plate size.
+    // px/sec converted into normalized plate units
     const spd = (speed * dt) / Math.min(plateW, plateH);
-    const eps = 0.0025;
+    const jitterScale = (vibration / 100) * 0.35 * dt;
 
-    for (let i = 0; i < particles.length; i++) {
-      const p = particles[i];
+    for (let i = 0; i < PARTICLE_COUNT; i++) {
+      const xi = i * 2, yi = xi + 1;
+      let px = particles[xi], py = particles[yi];
 
-      const f = chladni(p.x, p.y);
-      const fx = chladni(p.x + eps, p.y);
-      const fy = chladni(p.x, p.y + eps);
-      let gx = (fx - f) / eps;
-      let gy = (fy - f) / eps;
+      sampleField(px, py);
+      const f = sF;
+      const gx = sGX, gy = sGY;
+      const glen = Math.sqrt(gx * gx + gy * gy);
 
-      const glen = Math.sqrt(gx * gx + gy * gy) || 1e-6;
-      gx /= glen;
-      gy /= glen;
+      if (glen > 1e-6) {
+        const af = f < 0 ? -f : f;
+        // Descend |f| towards the node line: downhill in f where f > 0,
+        // uphill where f < 0. Missing this sign is what makes grains pile
+        // into the troughs instead of settling along the nodes.
+        const sign = f >= 0 ? 1 : -1;
+        // never overshoot past the node (Newton's estimate of its distance)
+        const stepLen = Math.min(spd * af, af / glen);
+        px -= sign * (gx / glen) * stepLen;
+        py -= sign * (gy / glen) * stepLen;
 
-      // move opposite the gradient of |f|, scaled by how far from a node we are
-      const magnitude = Math.min(Math.abs(f), 1);
-      p.x -= gx * spd * magnitude;
-      p.y -= gy * spd * magnitude;
-
-      // random jitter simulating plate vibration / grain bounce
-      const jitter = amp * spd * 6;
-      p.x += (Math.random() - 0.5) * jitter;
-      p.y += (Math.random() - 0.5) * jitter;
+        // The plate throws sand around hardest where it moves most, so the
+        // jitter fades out on the node lines and the figure stays crisp.
+        if (jitterScale > 0) {
+          const j = jitterScale * af;
+          px += (Math.random() - 0.5) * j;
+          py += (Math.random() - 0.5) * j;
+        }
+      }
 
       if (shape === 'circle') {
-        const dx = p.x - 0.5;
-        const dy = p.y - 0.5;
+        const dx = px - 0.5, dy = py - 0.5;
         const r = Math.sqrt(dx * dx + dy * dy);
         if (r > 0.5) {
           const s = 0.5 / r;
-          p.x = 0.5 + dx * s;
-          p.y = 0.5 + dy * s;
+          px = 0.5 + dx * s;
+          py = 0.5 + dy * s;
         }
       } else {
-        if (p.x < 0) p.x = 0;
-        if (p.x > 1) p.x = 1;
-        if (p.y < 0) p.y = 0;
-        if (p.y > 1) p.y = 1;
+        if (px < 0) px = 0; else if (px > 1) px = 1;
+        if (py < 0) py = 0; else if (py > 1) py = 1;
       }
+
+      particles[xi] = px;
+      particles[yi] = py;
     }
   }
 
@@ -433,7 +651,6 @@
     ctx.fillStyle = '#000';
     ctx.fillRect(0, 0, W, H);
 
-    // plate outline (subtle)
     ctx.strokeStyle = 'rgba(255,255,255,0.08)';
     ctx.lineWidth = 1;
     if (shape === 'circle') {
@@ -444,38 +661,41 @@
       ctx.strokeRect(originX + 0.5, originY + 0.5, plateW, plateH);
     }
 
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
-    for (let i = 0; i < particles.length; i++) {
-      const p = particles[i];
-      const px = originX + p.x * plateW;
-      const py = originY + p.y * plateH;
-      ctx.fillRect(px, py, 1.1, 1.1);
+    ctx.fillStyle = 'rgba(255,255,255,0.92)';
+    for (let i = 0; i < PARTICLE_COUNT; i++) {
+      ctx.fillRect(originX + particles[i * 2] * plateW,
+                   originY + particles[i * 2 + 1] * plateH, 1.1, 1.1);
     }
 
-    // speaker / drive point marker
+    // speaker / drive point
     const dpx = originX + driveX * plateW;
     const dpy = originY + driveY * plateH;
     ctx.beginPath();
-    ctx.arc(dpx, dpy, 6, 0, Math.PI * 2);
-    ctx.strokeStyle = 'rgba(255, 90, 90, 0.9)';
+    ctx.arc(dpx, dpy, 7, 0, Math.PI * 2);
+    ctx.strokeStyle = 'rgba(255,90,90,0.9)';
     ctx.lineWidth = 1.5;
     ctx.stroke();
     ctx.beginPath();
-    ctx.arc(dpx, dpy, 2, 0, Math.PI * 2);
-    ctx.fillStyle = 'rgba(255, 90, 90, 0.9)';
+    ctx.arc(dpx, dpy, 2.5, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(255,90,90,0.9)';
     ctx.fill();
   }
 
+  let lastTime = performance.now();
   function loop(now) {
-    const dt = Math.min((now - lastTime) / 1000, 0.05); // seconds, clamped
+    const dt = Math.min((now - lastTime) / 1000, 0.05);
     lastTime = now;
+    if (fieldDirty) rebuildField();
     step(dt);
     draw();
     requestAnimationFrame(loop);
   }
 
+  function formatFreq(hz) {
+    return hz >= 1000 ? (hz / 1000).toFixed(2) + ' kHz' : hz + ' Hz';
+  }
   function syncLabels() {
-    freqVal.textContent = freq;
+    freqVal.textContent = formatFreq(freq);
     vibrationVal.textContent = vibration;
     speedVal.textContent = speed;
   }
@@ -484,41 +704,50 @@
     freq = parseInt(freqSlider.value, 10);
     syncLabels();
     recomputeActiveModes();
+    fieldDirty = true;
   });
-  vibrationSlider.addEventListener('input', () => { vibration = parseInt(vibrationSlider.value, 10); syncLabels(); });
-  speedSlider.addEventListener('input', () => { speed = parseInt(speedSlider.value, 10); syncLabels(); });
+  vibrationSlider.addEventListener('input', () => {
+    vibration = parseInt(vibrationSlider.value, 10);
+    syncLabels();
+  });
+  speedSlider.addEventListener('input', () => {
+    speed = parseInt(speedSlider.value, 10);
+    syncLabels();
+  });
 
   randomizeBtn.addEventListener('click', () => {
-    freq = Math.floor(Math.random() * ((2500 - 100) / 5 + 1)) * 5 + 100;
+    const lo = parseInt(freqSlider.min, 10), hi = parseInt(freqSlider.max, 10);
+    freq = Math.round((lo + Math.random() * (hi - lo)) / 5) * 5;
     freqSlider.value = freq;
     syncLabels();
     recomputeActiveModes();
+    fieldDirty = true;
   });
 
-  scatterBtn.addEventListener('click', () => {
-    createParticles(PARTICLE_COUNT);
-  });
+  scatterBtn.addEventListener('click', createParticles);
 
   shapeSelect.addEventListener('change', () => {
     shape = shapeSelect.value;
     resize();
-    createParticles(PARTICLE_COUNT);
+    buildModeCatalogue();
+    buildStaticTables();
+    createParticles();
     recomputeActiveModes();
+    fieldDirty = true;
   });
 
   toggle.addEventListener('click', () => {
     panel.classList.toggle('collapsed');
+    document.body.classList.toggle('panel-hidden');
   });
 
-  // drag on the plate to move the speaker (drive point)
-  function setDrivePointFromEvent(e) {
+  // Drag anywhere on the plate to move the speaker.
+  function setDrivePoint(e) {
     const rect = canvas.getBoundingClientRect();
     let nx = (e.clientX - rect.left - originX) / plateW;
     let ny = (e.clientY - rect.top - originY) / plateH;
-
     if (shape === 'circle') {
-      const dx = nx - 0.5;
-      const dy = ny - 0.5;
+      const dx = nx - 0.5, dy = ny - 0.5;
       const r = Math.sqrt(dx * dx + dy * dy);
       if (r > 0.5) {
         const s = 0.5 / r;
@@ -532,23 +761,25 @@
     driveX = nx;
     driveY = ny;
     recomputeActiveModes();
+    fieldDirty = true; // the field is rebuilt once per frame, not per event
   }
 
   let dragging = false;
   canvas.addEventListener('pointerdown', (e) => {
     dragging = true;
-    setDrivePointFromEvent(e);
+    canvas.setPointerCapture(e.pointerId);
+    setDrivePoint(e);
   });
-  window.addEventListener('pointermove', (e) => {
-    if (!dragging) return;
-    setDrivePointFromEvent(e);
-  });
-  window.addEventListener('pointerup', () => { dragging = false; });
+  canvas.addEventListener('pointermove', (e) => { if (dragging) setDrivePoint(e); });
+  canvas.addEventListener('pointerup', () => { dragging = false; });
+  canvas.addEventListener('pointercancel', () => { dragging = false; });
 
   window.addEventListener('resize', resize);
 
   resize();
-  createParticles(PARTICLE_COUNT);
+  buildModeCatalogue();
+  buildStaticTables();
+  createParticles();
   syncLabels();
   recomputeActiveModes();
   requestAnimationFrame(loop);
