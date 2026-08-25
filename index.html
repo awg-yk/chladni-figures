@@ -158,6 +158,23 @@
     margin: -6px 0 10px;
     line-height: 1.5;
   }
+  /* On a phone the panel would sit on top of the plate, so it starts closed
+     and the button moves to the free corner. */
+  @media (max-width: 560px) {
+    #panel {
+      width: calc(100vw - 32px);
+      max-width: 292px;
+    }
+    #toggle, body.panel-hidden #toggle {
+      left: auto;
+      right: 16px;
+    }
+    #hint {
+      left: 16px;
+      right: 16px;
+      text-align: center;
+    }
+  }
 </style>
 </head>
 <body>
@@ -426,6 +443,17 @@
   const gradY = new Float32Array(GRID * GRID);
   let fieldDirty = true;
 
+  // Radial lookup tables for the circular plate, one per angular order and
+  // phase. Allocated once and reused, since the field is rebuilt every frame
+  // while the speaker is being dragged.
+  const radPoolCos = [], radPoolSin = [];
+  const radCosUsed = new Array(MAX_ANG + 1).fill(false);
+  const radSinUsed = new Array(MAX_ANG + 1).fill(false);
+  for (let m = 0; m <= MAX_ANG; m++) {
+    radPoolCos[m] = new Float32Array(RAD_N + 1);
+    radPoolSin[m] = new Float32Array(RAD_N + 1);
+  }
+
   let cosTable = null;  // cosTable[k][i] = cos(k*PI*i/(GRID-1)), rectangular plates
   let cellR = null;     // per-cell normalized radius, circular plate
   let cellCos = null;   // per-cell cos(theta)
@@ -470,13 +498,22 @@
 
     if (shape === 'circle') {
       // Group the active modes by angular order, so each order needs just one
-      // radial lookup table and one cos/sin of (m * theta) per cell.
-      const radCos = [], radSin = [];
+      // radial lookup table and one cos/sin of (m * theta) per cell. The
+      // tables are reused between rebuilds — this runs on every frame of a
+      // drag, so it must not allocate.
+      const radCos = radPoolCos, radSin = radPoolSin;
+      radCosUsed.fill(false);
+      radSinUsed.fill(false);
       let maxM = 0;
       for (const { mode, coeff } of activeModes) {
-        const bucket = mode.phase === 'cos' ? radCos : radSin;
-        if (!bucket[mode.m]) bucket[mode.m] = new Float32Array(RAD_N + 1);
+        const isCos = mode.phase === 'cos';
+        const bucket = isCos ? radCos : radSin;
+        const used = isCos ? radCosUsed : radSinUsed;
         const table = bucket[mode.m];
+        if (!used[mode.m]) {
+          table.fill(0);
+          used[mode.m] = true;
+        }
         for (let t = 0; t <= RAD_N; t++) {
           table[t] += coeff * besselJ(mode.m, mode.k * (t / RAD_N) * R_MAX);
         }
@@ -485,11 +522,11 @@
       for (let idx = 0; idx < GRID * GRID; idx++) {
         const t = Math.min(RAD_N, (cellR[idx] / R_MAX * RAD_N) | 0);
         const ct = cellCos[idx], st = cellSin[idx];
-        let sum = radCos[0] ? radCos[0][t] : 0;
+        let sum = radCosUsed[0] ? radCos[0][t] : 0;
         let cPrev = 1, sPrev = 0, cCur = ct, sCur = st;
         for (let m = 1; m <= maxM; m++) {
-          if (radCos[m]) sum += radCos[m][t] * cCur;
-          if (radSin[m]) sum += radSin[m][t] * sCur;
+          if (radCosUsed[m]) sum += radCos[m][t] * cCur;
+          if (radSinUsed[m]) sum += radSin[m][t] * sCur;
           const cNext = 2 * ct * cCur - cPrev;
           const sNext = 2 * ct * sCur - sPrev;
           cPrev = cCur; sPrev = sCur; cCur = cNext; sCur = sNext;
@@ -717,7 +754,12 @@
 
   randomizeBtn.addEventListener('click', () => {
     const lo = parseInt(freqSlider.min, 10), hi = parseInt(freqSlider.max, 10);
-    freq = Math.round((lo + Math.random() * (hi - lo)) / 5) * 5;
+    // Frequency grows with the square of the mode index, so picking a
+    // frequency uniformly would land on a crowded high-order figure most of
+    // the time. Sampling uniformly in the square root spreads the draw
+    // evenly across mode orders, simple figures included.
+    const root = Math.sqrt(lo) + Math.random() * (Math.sqrt(hi) - Math.sqrt(lo));
+    freq = Math.round((root * root) / 5) * 5;
     freqSlider.value = freq;
     syncLabels();
     recomputeActiveModes();
@@ -775,6 +817,11 @@
   canvas.addEventListener('pointercancel', () => { dragging = false; });
 
   window.addEventListener('resize', resize);
+
+  if (window.innerWidth <= 560) {
+    panel.classList.add('collapsed');
+    document.body.classList.add('panel-hidden');
+  }
 
   resize();
   buildModeCatalogue();
