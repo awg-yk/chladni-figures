@@ -153,39 +153,6 @@
 <div id="panel">
   <h1>Chladni Figures</h1>
 
-  <div class="modelabel">振動モード (m, n)</div>
-  <div class="row">
-    <label for="m">m</label>
-    <input type="range" id="m" min="0" max="12" step="1" value="3">
-    <span class="val" id="mVal">3</span>
-  </div>
-  <div class="row">
-    <label for="n">n</label>
-    <input type="range" id="n" min="0" max="12" step="1" value="5">
-    <span class="val" id="nVal">5</span>
-  </div>
-
-  <div class="divider"></div>
-
-  <div class="row">
-    <label for="particles">砂粒の数</label>
-    <input type="range" id="particles" min="1000" max="20000" step="500" value="8000">
-    <span class="val" id="particlesVal">8000</span>
-  </div>
-  <div class="row">
-    <label for="vibration">振動の強さ</label>
-    <input type="range" id="vibration" min="0" max="100" step="1" value="35">
-    <span class="val" id="vibrationVal">35</span>
-  </div>
-  <div class="row">
-    <label for="speed">移動速度</label>
-    <input type="range" id="speed" min="1" max="100" step="1" value="45">
-    <span class="val" id="speedVal">45</span>
-  </div>
-
-  <div class="divider"></div>
-
-  <div class="modelabel">板の条件</div>
   <div class="row">
     <label for="shape">形状</label>
     <select id="shape">
@@ -194,19 +161,49 @@
       <option value="circle">円形</option>
     </select>
   </div>
+
+  <div class="divider"></div>
+
+  <div class="modelabel">モード A (m1, n1)</div>
   <div class="row">
-    <label for="material">材質</label>
-    <select id="material">
-      <option value="steel">金属 (スチール)</option>
-      <option value="glass">ガラス</option>
-      <option value="acrylic">アクリル</option>
-      <option value="wood">木材</option>
-    </select>
+    <label for="m1">m1</label>
+    <input type="range" id="m1" min="0" max="12" step="1" value="3">
+    <span class="val" id="m1Val">3</span>
   </div>
   <div class="row">
-    <label for="thickness">厚み</label>
-    <input type="range" id="thickness" min="1" max="10" step="1" value="4">
-    <span class="val" id="thicknessVal">4</span>
+    <label for="n1">n1</label>
+    <input type="range" id="n1" min="0" max="12" step="1" value="5">
+    <span class="val" id="n1Val">5</span>
+  </div>
+
+  <div class="modelabel">モード B (m2, n2)</div>
+  <div class="row">
+    <label for="m2">m2</label>
+    <input type="range" id="m2" min="0" max="12" step="1" value="7">
+    <span class="val" id="m2Val">7</span>
+  </div>
+  <div class="row">
+    <label for="n2">n2</label>
+    <input type="range" id="n2" min="0" max="12" step="1" value="2">
+    <span class="val" id="n2Val">2</span>
+  </div>
+  <div class="row">
+    <label for="mix">重ね合わせ</label>
+    <input type="range" id="mix" min="0" max="100" step="1" value="0">
+    <span class="val" id="mixVal">0</span>
+  </div>
+
+  <div class="divider"></div>
+
+  <div class="row">
+    <label for="vibration">振動の強さ</label>
+    <input type="range" id="vibration" min="0" max="100" step="1" value="35">
+    <span class="val" id="vibrationVal">35</span>
+  </div>
+  <div class="row">
+    <label for="speed">移動速度 (px/秒)</label>
+    <input type="range" id="speed" min="5" max="400" step="5" value="140">
+    <span class="val" id="speedVal">140</span>
   </div>
 
   <div class="btnrow">
@@ -215,53 +212,47 @@
   </div>
 </div>
 
-<div id="hint">ドラッグでモードを変更 / スクロールでズーム</div>
+<div id="hint">ドラッグでモードAを変更 / スクロールでズーム</div>
 
 <script>
 (function () {
   const canvas = document.getElementById('stage');
   const ctx = canvas.getContext('2d');
 
-  const mSlider = document.getElementById('m');
-  const nSlider = document.getElementById('n');
-  const particlesSlider = document.getElementById('particles');
+  const PARTICLE_COUNT = 20000;
+
+  const shapeSelect = document.getElementById('shape');
+  const m1Slider = document.getElementById('m1');
+  const n1Slider = document.getElementById('n1');
+  const m2Slider = document.getElementById('m2');
+  const n2Slider = document.getElementById('n2');
+  const mixSlider = document.getElementById('mix');
   const vibrationSlider = document.getElementById('vibration');
   const speedSlider = document.getElementById('speed');
-  const mVal = document.getElementById('mVal');
-  const nVal = document.getElementById('nVal');
-  const particlesVal = document.getElementById('particlesVal');
+  const m1Val = document.getElementById('m1Val');
+  const n1Val = document.getElementById('n1Val');
+  const m2Val = document.getElementById('m2Val');
+  const n2Val = document.getElementById('n2Val');
+  const mixVal = document.getElementById('mixVal');
   const vibrationVal = document.getElementById('vibrationVal');
   const speedVal = document.getElementById('speedVal');
   const panel = document.getElementById('panel');
   const toggle = document.getElementById('toggle');
   const randomizeBtn = document.getElementById('randomize');
   const scatterBtn = document.getElementById('scatter');
-  const shapeSelect = document.getElementById('shape');
-  const materialSelect = document.getElementById('material');
-  const thicknessSlider = document.getElementById('thickness');
-  const thicknessVal = document.getElementById('thicknessVal');
-
-  // Material presets: affect grain color tint, damping (resistance to motion)
-  // and how briskly the plate responds to vibration.
-  const MATERIALS = {
-    steel:   { tint: [255, 255, 255], damping: 1.0, speedMul: 1.0  },
-    glass:   { tint: [214, 245, 255], damping: 0.8, speedMul: 1.2  },
-    acrylic: { tint: [225, 255, 240], damping: 1.05, speedMul: 0.95 },
-    wood:    { tint: [255, 228, 190], damping: 1.6, speedMul: 0.7  },
-  };
 
   let W, H, DPR;
   let plateW, plateH; // plate footprint in px (square/rect); diameter for circle
   let originX, originY; // top-left of plate bounding box on canvas
 
-  let m = parseInt(mSlider.value, 10);
-  let n = parseInt(nSlider.value, 10);
-  let particleCount = parseInt(particlesSlider.value, 10);
-  let vibration = parseInt(vibrationSlider.value, 10);
-  let speed = parseInt(speedSlider.value, 10);
   let shape = shapeSelect.value;
-  let material = materialSelect.value;
-  let thickness = parseInt(thicknessSlider.value, 10);
+  let m1 = parseInt(m1Slider.value, 10);
+  let n1 = parseInt(n1Slider.value, 10);
+  let m2 = parseInt(m2Slider.value, 10);
+  let n2 = parseInt(n2Slider.value, 10);
+  let mix = parseInt(mixSlider.value, 10);
+  let vibration = parseInt(vibrationSlider.value, 10);
+  let speed = parseInt(speedSlider.value, 10); // px/sec
 
   let particles = [];
 
@@ -345,24 +336,35 @@
     return besselJ(m, k * r) * Math.cos(m * theta);
   }
 
-  function chladni(x, y, m, n) {
+  function chladniMode(x, y, m, n) {
     return shape === 'circle' ? chladniCircle(x, y, m, n) : chladniRect(x, y, m, n);
   }
 
-  function step() {
-    const mat = MATERIALS[material];
-    const thicknessFactor = thickness / 4; // 1.0 at the default slider value
-    const amp = (vibration / 100) * mat.damping * thicknessFactor;
-    // thicker / more damped plates settle into their pattern more slowly
-    const spd = (speed / 100) * 0.018 * mat.speedMul / thicknessFactor;
+  // Superposition of two vibration modes: at mix=0 this is pure mode A,
+  // at mix=100 pure mode B, and in between a genuinely different combined
+  // pattern (not just a blend, since the node lines of a sum differ from
+  // either mode alone).
+  function chladni(x, y) {
+    const t = mix / 100;
+    return (1 - t) * chladniMode(x, y, m1, n1) + t * chladniMode(x, y, m2, n2);
+  }
+
+  let lastTime = performance.now();
+
+  function step(dt) {
+    const amp = vibration / 100;
+    // speed is expressed as real screen pixels/second, converted to the
+    // plate's normalized [0,1] space so motion stays consistent regardless
+    // of frame rate or plate size.
+    const spd = (speed * dt) / Math.min(plateW, plateH);
     const eps = 0.0025;
 
     for (let i = 0; i < particles.length; i++) {
       const p = particles[i];
 
-      const f = chladni(p.x, p.y, m, n);
-      const fx = chladni(p.x + eps, p.y, m, n);
-      const fy = chladni(p.x, p.y + eps, m, n);
+      const f = chladni(p.x, p.y);
+      const fx = chladni(p.x + eps, p.y);
+      const fy = chladni(p.x, p.y + eps);
       let gx = (fx - f) / eps;
       let gy = (fy - f) / eps;
 
@@ -376,8 +378,9 @@
       p.y -= gy * spd * magnitude;
 
       // random jitter simulating plate vibration / grain bounce
-      p.x += (Math.random() - 0.5) * 0.006 * amp;
-      p.y += (Math.random() - 0.5) * 0.006 * amp;
+      const jitter = amp * spd * 6;
+      p.x += (Math.random() - 0.5) * jitter;
+      p.y += (Math.random() - 0.5) * jitter;
 
       if (shape === 'circle') {
         const dx = p.x - 0.5;
@@ -412,8 +415,7 @@
       ctx.strokeRect(originX + 0.5, originY + 0.5, plateW, plateH);
     }
 
-    const [r, g, b] = MATERIALS[material].tint;
-    ctx.fillStyle = `rgba(${r}, ${g}, ${b}, 0.9)`;
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
     for (let i = 0; i < particles.length; i++) {
       const p = particles[i];
       const px = originX + p.x * plateW;
@@ -422,87 +424,75 @@
     }
   }
 
-  function loop() {
-    step();
+  function loop(now) {
+    const dt = Math.min((now - lastTime) / 1000, 0.05); // seconds, clamped
+    lastTime = now;
+    step(dt);
     draw();
     requestAnimationFrame(loop);
   }
 
   function syncLabels() {
-    mVal.textContent = m;
-    nVal.textContent = n;
-    particlesVal.textContent = particleCount;
+    m1Val.textContent = m1;
+    n1Val.textContent = n1;
+    m2Val.textContent = m2;
+    n2Val.textContent = n2;
+    mixVal.textContent = mix;
     vibrationVal.textContent = vibration;
     speedVal.textContent = speed;
-    thicknessVal.textContent = thickness;
   }
 
-  mSlider.addEventListener('input', () => {
-    m = parseInt(mSlider.value, 10);
-    syncLabels();
-  });
-  nSlider.addEventListener('input', () => {
-    n = parseInt(nSlider.value, 10);
-    syncLabels();
-  });
-  particlesSlider.addEventListener('input', () => {
-    particleCount = parseInt(particlesSlider.value, 10);
-    createParticles(particleCount);
-    syncLabels();
-  });
-  vibrationSlider.addEventListener('input', () => {
-    vibration = parseInt(vibrationSlider.value, 10);
-    syncLabels();
-  });
-  speedSlider.addEventListener('input', () => {
-    speed = parseInt(speedSlider.value, 10);
-    syncLabels();
-  });
+  m1Slider.addEventListener('input', () => { m1 = parseInt(m1Slider.value, 10); syncLabels(); });
+  n1Slider.addEventListener('input', () => { n1 = parseInt(n1Slider.value, 10); syncLabels(); });
+  m2Slider.addEventListener('input', () => { m2 = parseInt(m2Slider.value, 10); syncLabels(); });
+  n2Slider.addEventListener('input', () => { n2 = parseInt(n2Slider.value, 10); syncLabels(); });
+  mixSlider.addEventListener('input', () => { mix = parseInt(mixSlider.value, 10); syncLabels(); });
+  vibrationSlider.addEventListener('input', () => { vibration = parseInt(vibrationSlider.value, 10); syncLabels(); });
+  speedSlider.addEventListener('input', () => { speed = parseInt(speedSlider.value, 10); syncLabels(); });
 
   randomizeBtn.addEventListener('click', () => {
-    m = Math.floor(Math.random() * 11) + 1;
-    n = Math.floor(Math.random() * 11) + 1;
-    mSlider.value = m;
-    nSlider.value = n;
+    m1 = Math.floor(Math.random() * 11) + 1;
+    n1 = Math.floor(Math.random() * 11) + 1;
+    m2 = Math.floor(Math.random() * 11) + 1;
+    n2 = Math.floor(Math.random() * 11) + 1;
+    mix = Math.floor(Math.random() * 101);
+    m1Slider.value = m1;
+    n1Slider.value = n1;
+    m2Slider.value = m2;
+    n2Slider.value = n2;
+    mixSlider.value = mix;
     syncLabels();
   });
 
   scatterBtn.addEventListener('click', () => {
-    createParticles(particleCount);
+    createParticles(PARTICLE_COUNT);
   });
 
   shapeSelect.addEventListener('change', () => {
     shape = shapeSelect.value;
     resize();
-    createParticles(particleCount);
-  });
-  materialSelect.addEventListener('change', () => {
-    material = materialSelect.value;
-  });
-  thicknessSlider.addEventListener('input', () => {
-    thickness = parseInt(thicknessSlider.value, 10);
-    syncLabels();
+    createParticles(PARTICLE_COUNT);
   });
 
   toggle.addEventListener('click', () => {
     panel.classList.toggle('collapsed');
   });
 
-  // drag on canvas to tweak m/n live
+  // drag on canvas to tweak mode A (m1, n1) live
   let dragging = false;
   let dragStart = null;
   canvas.addEventListener('pointerdown', (e) => {
     dragging = true;
-    dragStart = { x: e.clientX, y: e.clientY, m, n };
+    dragStart = { x: e.clientX, y: e.clientY, m1, n1 };
   });
   window.addEventListener('pointermove', (e) => {
     if (!dragging) return;
     const dx = e.clientX - dragStart.x;
     const dy = e.clientY - dragStart.y;
-    const newM = Math.min(12, Math.max(0, Math.round(dragStart.m + dx / 40)));
-    const newN = Math.min(12, Math.max(0, Math.round(dragStart.n - dy / 40)));
-    if (newM !== m) { m = newM; mSlider.value = m; }
-    if (newN !== n) { n = newN; nSlider.value = n; }
+    const newM1 = Math.min(12, Math.max(0, Math.round(dragStart.m1 + dx / 40)));
+    const newN1 = Math.min(12, Math.max(0, Math.round(dragStart.n1 - dy / 40)));
+    if (newM1 !== m1) { m1 = newM1; m1Slider.value = m1; }
+    if (newN1 !== n1) { n1 = newN1; n1Slider.value = n1; }
     syncLabels();
   });
   window.addEventListener('pointerup', () => { dragging = false; });
@@ -510,9 +500,9 @@
   window.addEventListener('resize', resize);
 
   resize();
-  createParticles(particleCount);
+  createParticles(PARTICLE_COUNT);
   syncLabels();
-  loop();
+  requestAnimationFrame(loop);
 })();
 </script>
 </body>
